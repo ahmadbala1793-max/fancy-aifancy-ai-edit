@@ -1,4 +1,3 @@
-
 name: FANCY AI Android Build
 
 on:
@@ -20,6 +19,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -28,11 +28,18 @@ jobs:
         run: |
           sdkmanager --install \
             "platform-tools" \
-            "platforms;android-36" \
-            "ndk;30.0.16248370"
+            "platforms;android-37" \
+            "ndk;30.0.16248370" \
+            "cmake;4.1.2"
 
       - name: Accept Android licenses
         run: yes | sdkmanager --licenses || true
+
+      - name: Get stable-diffusion.cpp source
+        run: |
+          git clone https://github.com/leejet/stable-diffusion.cpp.git tools/dit_engine/src/stable-diffusion.cpp
+          git -C tools/dit_engine/src/stable-diffusion.cpp checkout b0d2539c7190fca21c13bba03cb6a21c4da02121
+          git -C tools/dit_engine/src/stable-diffusion.cpp submodule update --init --recursive
 
       - name: Build FANCY AI APK
         run: |

@@ -1,6 +1,5 @@
 
 name: FANCY AI Android Build
-
 on:
   push:
     branches:

@@ -3,74 +3,29 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-SRC_DIR="${SCRIPT_DIR}/src"
-SDCPP_DIR="${SRC_DIR}/stable-diffusion.cpp"
+SDCPP_DIR="${SCRIPT_DIR}/src/stable-diffusion.cpp"
 BUILD_DIR="${SCRIPT_DIR}/build"
 
-# 1. Parse local.properties
-LOCAL_PROPS="${PROJECT_ROOT}/local.properties"
-SDK_DIR=""
-NDK_DIR=""
-HEXAGON_SDK_ROOT=""
-
-if [[ -f "$LOCAL_PROPS" ]]; then
-    while IFS='=' read -r key val || [[ -n "$key" ]]; do
-        key="$(echo "$key" | tr -d ' \r\t')"
-        val="$(echo "$val" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-        case "$key" in
-            sdk.dir) SDK_DIR="${val//\\/}" ;;
-            ndk.dir) NDK_DIR="${val//\\/}" ;;
-            hexagon.sdk.dir) HEXAGON_SDK_ROOT="${val//\\/}" ;;
-        esac
-    done < "$LOCAL_PROPS"
+SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+if [[ -z "$SDK_DIR" || ! -d "$SDK_DIR" ]]; then
+    echo "ERROR: Android SDK not found. Set ANDROID_SDK_ROOT." >&2
+    exit 1
 fi
 
-SDK_DIR="${ANDROID_SDK_ROOT:-${SDK_DIR:-/home/j/Android/Sdk}}"
-HEXAGON_SDK_ROOT="${HEXAGON_SDK_ROOT:-/local/mnt/workspace/Qualcomm/Hexagon_SDK/6.7.0.1}"
-HEXAGON_TOOLS_ROOT=""
-if [[ -d "${HEXAGON_SDK_ROOT}/tools/HEXAGON_Tools" ]]; then
-    HEXAGON_TOOLS_ROOT="$(find "${HEXAGON_SDK_ROOT}/tools/HEXAGON_Tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)"
-fi
-
-if [[ -z "$NDK_DIR" && -d "${SDK_DIR}/ndk" ]]; then
-    NDK_DIR="$(find "${SDK_DIR}/ndk" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)"
-fi
-
+NDK_DIR="${ANDROID_NDK_ROOT:-}"
 if [[ -z "$NDK_DIR" || ! -d "$NDK_DIR" ]]; then
-    echo "ERROR: Android NDK not found. Specify ndk.dir in local.properties or set ANDROID_NDK_ROOT." >&2
+    NDK_DIR="$(find "${SDK_DIR}/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1)"
+fi
+if [[ -z "$NDK_DIR" || ! -d "$NDK_DIR" ]]; then
+    echo "ERROR: Android NDK not found." >&2
     exit 1
 fi
 
-if [[ ! -d "$HEXAGON_SDK_ROOT" ]]; then
-    echo "ERROR: Hexagon SDK not found at ${HEXAGON_SDK_ROOT}." >&2
+if [[ ! -f "${SDCPP_DIR}/CMakeLists.txt" ]]; then
+    echo "ERROR: stable-diffusion.cpp source is missing at ${SDCPP_DIR}." >&2
     exit 1
 fi
 
-echo "=========================================================="
-echo " Building FancyAi DiT Engine + OpenCL + Qualcomm Hexagon DSP Skels"
-echo "=========================================================="
-echo " Project Root    : ${PROJECT_ROOT}"
-echo " Android NDK     : ${NDK_DIR}"
-echo " Hexagon SDK     : ${HEXAGON_SDK_ROOT}"
-echo " Output JNI Libs : ${PROJECT_ROOT}/image/src/main/jniLibs/arm64-v8a"
-echo " Output DSP Skels: ${PROJECT_ROOT}/image/src/main/assets/ditlibs"
-echo "=========================================================="
-
-# 2. Use the local engine checkout. Do not fetch, checkout, or reset it.
-if [[ ! -d "${SDCPP_DIR}/.git" ]]; then
-    echo "ERROR: local engine source is missing at ${SDCPP_DIR}." >&2
-    echo "This build uses that checkout as-is. It does not clone or reset a remote." >&2
-    exit 1
-fi
-if [[ ! -f "${SDCPP_DIR}/ggml/CMakeLists.txt" ]]; then
-    git -C "$SDCPP_DIR" submodule update --init ggml
-fi
-SDCPP_HEAD="$(git -C "$SDCPP_DIR" rev-parse HEAD)"
-GGML_HEAD="$(git -C "${SDCPP_DIR}/ggml" rev-parse HEAD)"
-echo " Local engine    : ${SDCPP_HEAD}"
-echo " Local ggml      : ${GGML_HEAD}"
-
-# 3. Resolve CMake & Ninja from Android SDK
 CMAKE_BIN="cmake"
 NINJA_BIN="ninja"
 if [[ -d "${SDK_DIR}/cmake" ]]; then
@@ -82,56 +37,29 @@ if [[ -d "${SDK_DIR}/cmake" ]]; then
     fi
 fi
 
-# 4. Configure CMake
 mkdir -p "$BUILD_DIR"
+
 "$CMAKE_BIN" -B "$BUILD_DIR" -G Ninja \
     -S "$SCRIPT_DIR" \
-    -DCMAKE_MAKE_PROGRAM="${NINJA_BIN}" \
+    -DCMAKE_MAKE_PROGRAM="$NINJA_BIN" \
     -DCMAKE_TOOLCHAIN_FILE="${NDK_DIR}/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI=arm64-v8a \
     -DANDROID_PLATFORM=android-28 \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_FLAGS="-march=armv8-a -D_GNU_SOURCE" \
     -DCMAKE_CXX_FLAGS="-march=armv8-a -D_GNU_SOURCE" \
-    -DHEXAGON_SDK_ROOT="${HEXAGON_SDK_ROOT}" \
-    -DHEXAGON_TOOLS_ROOT="${HEXAGON_TOOLS_ROOT}" \
-    -DSDCPP_DIR="${SDCPP_DIR}"
+    -DHEXAGON_SDK_ROOT="" \
+    -DSDCPP_DIR="$SDCPP_DIR" \
+    -DGGML_HEXAGON=OFF
 
-# 5. Build Targets
-echo "Compiling DSP skeletons (v73, v75, v79, v81, v85)..."
-"$CMAKE_BIN" --build "$BUILD_DIR" --target htp-v73 -j$(nproc)
-"$CMAKE_BIN" --build "$BUILD_DIR" --target htp-v75 -j$(nproc)
-"$CMAKE_BIN" --build "$BUILD_DIR" --target htp-v79 -j$(nproc)
-"$CMAKE_BIN" --build "$BUILD_DIR" --target htp-v81 -j$(nproc)
-"$CMAKE_BIN" --build "$BUILD_DIR" --target htp-v85 -j$(nproc)
+"$CMAKE_BIN" --build "$BUILD_DIR" --target dit_engine -j"$(nproc)"
 
-echo "Compiling host libdit_engine.so..."
-"$CMAKE_BIN" --build "$BUILD_DIR" --target dit_engine -j$(nproc)
-
-# 6. Stage Artifacts directly into Android project
 JNI_DEST="${PROJECT_ROOT}/image/src/main/jniLibs/arm64-v8a"
-SKEL_DEST="${PROJECT_ROOT}/image/src/main/assets/ditlibs"
-mkdir -p "$JNI_DEST" "$SKEL_DEST"
+mkdir -p "$JNI_DEST"
 
-cp -v "${BUILD_DIR}/sdcpp/ggml/src/ggml-hexagon/libggml-htp-v73.so" "${SKEL_DEST}/libggml-htp-v73.so"
-cp -v "${BUILD_DIR}/sdcpp/ggml/src/ggml-hexagon/libggml-htp-v75.so" "${SKEL_DEST}/libggml-htp-v75.so"
-cp -v "${BUILD_DIR}/sdcpp/ggml/src/ggml-hexagon/libggml-htp-v79.so" "${SKEL_DEST}/libggml-htp-v79.so"
-cp -v "${BUILD_DIR}/sdcpp/ggml/src/ggml-hexagon/libggml-htp-v81.so" "${SKEL_DEST}/libggml-htp-v81.so"
-cp -v "${BUILD_DIR}/sdcpp/ggml/src/ggml-hexagon/libggml-htp-v85.so" "${SKEL_DEST}/libggml-htp-v85.so"
+if [[ ! -f "${JNI_DEST}/libdit_engine.so" ]]; then
+    echo "ERROR: libdit_engine.so was not produced." >&2
+    exit 1
+fi
 
-{
-    echo "sdcpp_commit=$SDCPP_HEAD"
-    echo "ggml_commit=$GGML_HEAD"
-    echo "libdit_engine_sha256=$(sha256sum "${JNI_DEST}/libdit_engine.so" | cut -d' ' -f1)"
-} > "${BUILD_DIR}/dit_engine_version.txt"
-cp -v "${BUILD_DIR}/dit_engine_version.txt" "${JNI_DEST}/dit_engine_version.txt"
-
-echo "=========================================================="
-echo " SUCCESS! DiT Engine with OpenCL and Qualcomm Hexagon staged."
-echo " JNI:  ${JNI_DEST}/libdit_engine.so"
-echo " Skel: ${SKEL_DEST}/libggml-htp-v73.so"
-echo " Skel: ${SKEL_DEST}/libggml-htp-v75.so"
-echo " Skel: ${SKEL_DEST}/libggml-htp-v79.so"
-echo " Skel: ${SKEL_DEST}/libggml-htp-v81.so"
-echo " Skel: ${SKEL_DEST}/libggml-htp-v85.so"
-echo "=========================================================="
+echo "Native DiT engine built without Hexagon DSP."
